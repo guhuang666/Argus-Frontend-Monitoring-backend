@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { EnqueueBreaker } from '../queue/enqueue-breaker';
 import { QueueModule } from '../queue/queue.module';
 import { SessionsModule } from '../sessions/sessions.module';
 import { ErrorEventsController } from './error-events.controller';
@@ -20,7 +21,7 @@ import { ErrorEventsService } from './error-events.service';
 @Module({
   imports: [QueueModule, SessionsModule],
   controllers: [ErrorEventsController],
-  providers: [ErrorEventsService],
+  providers: [ErrorEventsService, EnqueueBreaker],
   exports: [ErrorEventsService],
 })
 export class ErrorEventsModule {}

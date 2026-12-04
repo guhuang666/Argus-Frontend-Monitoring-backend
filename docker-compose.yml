@@ -71,7 +71,7 @@ services:
   #    本地构建：docker build --target migrate -t argus-migrate .
   #    （缺了 image 名就只剩 build 一条路，服务器上没有源码时必然失败）
   migrate:
-    image: argus-migrate
+    image: crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-migrate
     environment:
       DATABASE_URL: postgresql://argus:argus@postgres:5432/argus?schema=public
       # seed.cjs 用这两个建管理员账号；不传就用脚本里的默认值
@@ -87,13 +87,14 @@ services:
   # ⚠️ 只声明 image、不写 build（理由同 migrate，见上）。
   #    本地构建：docker build -t argus-backend .
   api:
-    image: argus-backend:v1.0.1 
+    image: crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-backend
     environment:
       DATABASE_URL: postgresql://argus:argus@postgres:5432/argus?schema=public
       REDIS_HOST: redis
       # 从 backend/.env 读：compose 会自动加载同目录的 .env 做变量替换
       JWT_SECRET: ${JWT_SECRET}
       PORT: "3000"
+      RATE_LIMIT_ENABLED: "false"   
     ports: ["3000:3000"]
     volumes:
       # sourcemap 落盘要放在容器可写层之外，否则重建容器就丢
@@ -108,7 +109,7 @@ services:
 
   worker:
     # 和 api 共用同一个镜像，此处不再声明 build
-    image: argus-backend:v1.0.1 
+    image: crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-backend
     # 同一个镜像，换入口：worker 只消费队列，没有 HTTP 端口
     command: ["node", "dist/src/worker.js"]
     environment:

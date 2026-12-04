@@ -307,19 +307,25 @@ describe('符号化后的签名与 v2 指纹', () => {
 });
 
 describe('buildSymbolicatedCulprit', () => {
-  it('取第一个还原成功的帧', () => {
+  it('取第一个还原成功的帧，格式为 路径:行:函数名', () => {
     expect(
       buildSymbolicatedCulprit([
         symFrame({ resolved: false, source: null }),
         symFrame(),
         symFrame({ source: 'src/other.tsx' }),
       ]),
-    ).toBe('src/pages/Checkout.tsx:render');
+    ).toBe('src/pages/Checkout.tsx:10:render');
   });
 
-  it('匿名函数用 ? 占位', () => {
+  it('匿名函数用 ? 占位，行号仍然保留', () => {
     expect(buildSymbolicatedCulprit([symFrame({ name: null })])).toBe(
-      'src/pages/Checkout.tsx:?',
+      'src/pages/Checkout.tsx:10:?',
+    );
+  });
+
+  it('行号缺失时用 ? 占位', () => {
+    expect(buildSymbolicatedCulprit([symFrame({ sourceLine: null })])).toBe(
+      'src/pages/Checkout.tsx:?:render',
     );
   });
 

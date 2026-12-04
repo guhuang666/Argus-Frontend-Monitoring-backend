@@ -44,6 +44,48 @@ export const ingestRejectedTotal = new Counter({
   registers: [registry],
 });
 
+/* ─────────────────────── 入队熔断（Redis 故障降级）─────────────────────── */
+
+/**
+ * 入队失败次数。
+ *
+ * 只在**真的失败**时 +1，包括两种：超时（`enqueueMany` 的 Promise.race 赢了）、
+ * Redis 明确抛错。熔断期间被主动跳过的**不算**失败（那是下面那个指标），
+ * 否则熔断一打开失败率曲线会假性飙升。
+ */
+export const enqueueFailuresTotal = new Counter({
+  name: 'argus_enqueue_failures_total',
+  help: '入队失败的批次数（Redis 不可用或超时）',
+  labelNames: ['project_id'],
+  registers: [registry],
+});
+
+/**
+ * 因熔断而跳过入队的批次数。
+ *
+ * **这个数 > 0 就意味着有事件只能靠补扫捞回来** ——
+ * 事件本身在 PG 里（processed_at IS NULL），不会丢，但需要有人跑
+ * `scripts/rescan-events.mjs`。所以这条建议配告警。
+ */
+export const enqueueSkippedTotal = new Counter({
+  name: 'argus_enqueue_skipped_total',
+  help: '因熔断跳过入队的批次数',
+  labelNames: ['project_id'],
+  registers: [registry],
+});
+
+/**
+ * 熔断器当前状态：0=closed 1=half-open 2=open。
+ *
+ * 用 Gauge 而不是计数器：它是"此刻的状态"，不是"发生过几次"。
+ * 告警规则：`argus_enqueue_breaker_state == 2` 持续 2 分钟 → 熔断一直没恢复。
+ */
+export const enqueueBreakerState = new Gauge({
+  name: 'argus_enqueue_breaker_state',
+  help: '入队熔断器状态（0=closed, 1=half-open, 2=open）',
+  registers: [registry],
+});
+
 /* ─────────────────────── worker 侧指标（M6-7 v1）─────────────────────── */
 
 /**

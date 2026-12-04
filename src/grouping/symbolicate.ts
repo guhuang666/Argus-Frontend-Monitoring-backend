@@ -301,7 +301,17 @@ export function computeSymbolicatedFingerprint(input: {
 const CULPRIT_LIMIT = 500;
 
 /**
- * 责任位置（v2）：第一个还原成功的帧，形如 `src/pages/OrderList.tsx:OrderList`。
+ * 责任位置（v2）：第一个还原成功的帧，形如
+ * `src/pages/OrderList.tsx:42:OrderList`。
+ *
+ * ── 为什么带上行号 ────────────────────────────────────────────────────
+ * 只给 `路径:函数名` 时，列表页和详情页顶部都看不出"到底在哪一行"：
+ * 符号化明明成功了，界面上却只有一个 `src/pages/X.tsx:?` —— 那个问号本是
+ * "没有函数名"，但看起来极像"还原失败"。行号在这里的收益远大于风险。
+ *
+ * 风险是有意的、且可控的：culprit **不参与指纹**（见 symbolicatedSignature
+ * 的纪律②：行号不进入签名），所以带上它不会让同一个 bug 因编辑而分裂；
+ * 代价仅仅是这个**展示字段**会随代码编辑平移，这是可以接受的。
  *
  * 没有还原成功的帧就返回 null —— culprit 可空正是为这类情况准备的，
  * 不要硬塞空串（"没有责任位置"与"责任位置是空"是两件事）。
@@ -312,7 +322,9 @@ export function buildSymbolicatedCulprit(
   for (const frame of frames) {
     if (!frame.resolved || frame.source === null) continue;
     return truncate(
-      `${cleanSourcePath(frame.source)}:${frame.name ?? '?'}`,
+      // sourceLine 理论上不会为 null（resolved 的前提就是 pos.line 非空），
+      // 但本函数是公开的、也可能收到手工构造的帧，所以按可选字段防御
+      `${cleanSourcePath(frame.source)}:${frame.sourceLine ?? '?'}:${frame.name ?? '?'}`,
       CULPRIT_LIMIT,
     );
   }

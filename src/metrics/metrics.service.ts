@@ -3,6 +3,9 @@ import { collectDefaultMetrics } from 'prom-client';
 import { PrismaService } from '../prisma/prisma.service';
 import { ProjectQueueService } from '../queue/project-queue.service';
 import {
+  enqueueBreakerState,
+  enqueueFailuresTotal,
+  enqueueSkippedTotal,
   ingestEventsTotal,
   ingestRejectedTotal,
   queueJobs,
@@ -66,6 +69,21 @@ export class MetricsService implements OnModuleInit {
   /** 上报被拒时调用。reason 是有限枚举，不要拼动态字符串进去 */
   recordRejected(projectId: string, reason: string): void {
     ingestRejectedTotal.inc({ project_id: projectId, reason });
+  }
+
+  /** 入队真的失败时调用（超时或 Redis 抛错）。熔断跳过的不算 */
+  recordEnqueueFailure(projectId: string): void {
+    enqueueFailuresTotal.inc({ project_id: projectId });
+  }
+
+  /** 因熔断跳过入队时调用。这个数 > 0 就说明有事件要靠补扫捞 */
+  recordEnqueueSkipped(projectId: string): void {
+    enqueueSkippedTotal.inc({ project_id: projectId });
+  }
+
+  /** 每次熔断器状态变化后同步一次，让 /metrics 能看到 0/1/2 */
+  setBreakerState(code: number): void {
+    enqueueBreakerState.set(code);
   }
 
   /**

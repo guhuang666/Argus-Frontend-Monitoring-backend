@@ -447,8 +447,8 @@ describe('ErrorEventProcessor', () => {
       expect(prisma.upsertArgs?.create).toMatchObject({
         projectId: TEST_PROJECT,
         groupingVersion: 'v2-symbolicated',
-        // culprit 用源码路径 + 源码函数名，而不是 index.js:renderSummary
-        culprit: 'src/pages/OrderList.tsx:OrderList',
+        // culprit 用源码路径 + 源码行号 + 源码函数名，而不是 index.js:renderSummary
+        culprit: 'src/pages/OrderList.tsx:87:OrderList',
       });
 
       // 落库的是符号化后的帧（带 source / sourceLine），不是压缩帧。

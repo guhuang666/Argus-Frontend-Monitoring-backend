@@ -7,9 +7,23 @@ import {
   ERROR_EVENT_JOB_OPTIONS,
   toJobId,
 } from '../queue/queue.constants';
+import { EnqueueBreaker } from '../queue/enqueue-breaker';
 import { SessionsService } from '../sessions/sessions.service';
 import { MetricsService } from '../metrics/metrics.service';
 import { IngestErrorDto } from './dto/ingest-error.dto';
+
+/**
+ * 入队超时（毫秒）。
+ *
+ * ── 为什么需要它 ─────────────────────────────────────────────────────────
+ * Redis 挂掉时 `queue.add()` **不会抛错**（命令进 ioredis 的离线队列），
+ * 而是一直等到 TCP 连接超时 —— 本地实测 15 秒。没有这个超时：
+ *   · 上报请求被拖住 15 秒，客户端先超时
+ *   · 熔断器看不到任何失败信号，永远打不开
+ *
+ * 正常入队 < 10ms，1 秒已经非常宽松；再大会让降级变迟钝。
+ */
+const ENQUEUE_TIMEOUT_MS = 1000;
 
 export interface IngestResult {
   event_id: string;
@@ -48,6 +62,8 @@ export class ErrorEventsService {
     private readonly sessions: SessionsService,
     // 指标（M6-7）。只在上报**成功入库**后 +1，属于"顺手记一笔"，不参与任何业务判断
     private readonly metrics: MetricsService,
+    // 入队熔断器：Redis 故障时快速降级，别让每个上报都等一遍 TCP 超时
+    private readonly breaker: EnqueueBreaker,
   ) {}
 
   /**
@@ -277,25 +293,57 @@ export class ErrorEventsService {
     events: Array<{ eventId: string; timestamp: Date }>,
     projectId: string,
     requestId?: string,
-  ): Promise<void> {
-    if (events.length === 0) return;
+  ): Promise<boolean> {
+    if (events.length === 0) return true;
 
-    try {
-      await this.queues.queueFor(projectId).add(
-        ERROR_EVENT_JOB,
-        {
-          // Date → ISO 字符串：Redis 里只放可序列化的原始值。
-          // 为什么不在这里顺手重算时间 —— timestamp 是分区键，
-          // 它必须和库里那一行**完全相等**，否则 Worker 定位不到（见 ErrorEventRef）
-          events: events.map((e) => ({
-            eventId: e.eventId,
-            timestamp: e.timestamp.toISOString(),
-          })),
-          requestId,
-        },
-        { ...ERROR_EVENT_JOB_OPTIONS, jobId: toJobId(events[0].eventId) },
+    // ① 熔断中：直接跳过，不碰 Redis。
+    //    事件已经写进 PG（processed_at IS NULL），由补扫脚本兜底。
+    //    代价是这一批不会进 ioredis 的离线队列 —— 熔断是"用自动补发换低延迟"的取舍。
+    if (this.breaker.shouldSkip()) {
+      this.metrics.recordEnqueueSkipped(projectId);
+      this.metrics.setBreakerState(this.breaker.code());
+      this.logger.warn(
+        `入队熔断中，跳过 ${events.length} 条（事件已入库，等补扫兜底）: ` +
+          `event_id=${events[0].eventId} project=${projectId} ` +
+          `requestId=${requestId ?? '-'}`,
       );
+      return false;
+    }
+
+    // ② 加超时：Redis 挂掉时 queue.add() 不会抛错（命令进 ioredis 的离线队列），
+    //    会一直等到 TCP 超时（本地实测 15 秒）。没有这个超时，熔断器永远看不到失败。
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        this.queues.queueFor(projectId).add(
+          ERROR_EVENT_JOB,
+          {
+            // Date → ISO 字符串：Redis 里只放可序列化的原始值。
+            // 为什么不在这里顺手重算时间 —— timestamp 是分区键，
+            // 它必须和库里那一行**完全相等**，否则 Worker 定位不到（见 ErrorEventRef）
+            events: events.map((e) => ({
+              eventId: e.eventId,
+              timestamp: e.timestamp.toISOString(),
+            })),
+            requestId,
+          },
+          { ...ERROR_EVENT_JOB_OPTIONS, jobId: toJobId(events[0].eventId) },
+        ),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`入队超时 ${ENQUEUE_TIMEOUT_MS}ms`)),
+            ENQUEUE_TIMEOUT_MS,
+          );
+        }),
+      ]);
+
+      this.breaker.recordSuccess();
+      this.metrics.setBreakerState(this.breaker.code());
+      return true;
     } catch (err) {
+      this.breaker.recordFailure();
+      this.metrics.recordEnqueueFailure(projectId);
+      this.metrics.setBreakerState(this.breaker.code());
       // 日志里保留**首条** event_id：单条上报时它就是那条事件的花名册；
       // 批量时给出总数 + 一个可 grep 的代表，不需要把 50 个 id 全打出来。
       this.logger.error(
@@ -304,6 +352,10 @@ export class ErrorEventsService {
           (events.length > 1 ? ` 等 ${events.length} 条` : '') +
           ` project=${projectId} requestId=${requestId ?? '-'} 原因=${String(err)}`,
       );
+      return false;
+    } finally {
+      // 必须清：add() 很快成功时，这个 timer 还会挂满 ENQUEUE_TIMEOUT_MS 才释放
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 

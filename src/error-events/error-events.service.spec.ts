@@ -41,6 +41,7 @@ jest.mock('@nestjs/bullmq', () => ({
   InjectQueue: () => () => undefined,
 }));
 import { ERROR_EVENT_JOB, ERROR_EVENT_QUEUE } from '../queue/queue.constants';
+import { EnqueueBreaker } from '../queue/enqueue-breaker';
 import { ErrorEventsService } from './error-events.service';
 import type { IngestErrorDto } from './dto/ingest-error.dto';
 
@@ -127,7 +128,15 @@ function build(prisma: ReturnType<typeof fakePrisma>, queue: ReturnType<typeof f
     // 会话写入是旁路（失败只 warn），本文件不关心它的行为，给个空实现
     { touch: async () => undefined } as unknown as SessionsService,
     // 指标也是旁路（M6-7）：记不记都不影响入库结果，给个空实现即可
-    { recordIngest: () => undefined, recordRejected: () => undefined } as unknown as MetricsService,
+    {
+      recordIngest: () => undefined,
+      recordRejected: () => undefined,
+      recordEnqueueFailure: () => undefined,
+      recordEnqueueSkipped: () => undefined,
+      setBreakerState: () => undefined,
+    } as unknown as MetricsService,
+    // 熔断器用真实例：本文件的 fakeQueue.add 立即成功，永远不会触发熔断
+    new EnqueueBreaker(),
   );
 }
 
