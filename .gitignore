@@ -72,3 +72,6 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 # 若把 schema.prisma 里的 output 挪到别处，记得同步改这里
 /src/generated/
 /generated/
+
+# 演练/压测用的本地租户数据（含 100 个项目的公钥），不进版本库
+drill-tenants-*.json
