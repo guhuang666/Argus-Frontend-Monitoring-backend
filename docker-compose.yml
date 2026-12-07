@@ -119,6 +119,11 @@ services:
     volumes:
       # 必须和 api 共用同一个卷：worker 要读 api 上传的 .map
       - uploads:/app/uploads
+    # 加了全局并发上限（WORKER_GLOBAL_CONCURRENCY）之后，关停时可能有一批 job
+    # 正卡在等名额。worker.close() 会等它们跑完，默认 10s 宽限期不够，
+    # 会被 SIGTERM 强杀 —— 那些 job 会重投，虽然有 processed_at 闸门兜着，
+    # 但会平白多做一遍活。给足时间让它自己收尾。
+    stop_grace_period: 60s
     depends_on:
       migrate:
         condition: service_completed_successfully

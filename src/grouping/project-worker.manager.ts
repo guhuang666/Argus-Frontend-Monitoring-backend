@@ -1,9 +1,18 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+} from '@nestjs/common';
 import { Worker, type ConnectionOptions, type Job } from 'bullmq';
 import { WorkerMetricsService } from '../metrics/worker-metrics.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildRedisConnection } from '../queue/redis-connection';
-import { projectQueueName, type ErrorEventJobData } from '../queue/queue.constants';
+import { Semaphore } from '../queue/global-concurrency';
+import {
+  projectQueueName,
+  type ErrorEventJobData,
+} from '../queue/queue.constants';
 import { ErrorEventProcessor } from './error-event.processor';
 
 /**
@@ -18,6 +27,36 @@ import { ErrorEventProcessor } from './error-event.processor';
  * 20 个项目就是 40 并发，需要相应调大连接池（见 .env 的 DATABASE_URL 参数）。
  */
 const PER_PROJECT_CONCURRENCY = 2;
+
+/**
+ * 全局并发上限 —— 所有项目的 Worker 加起来最多同时处理多少个 job。
+ *
+ * ── 为什么必须有 ──────────────────────────────────────────────────────
+ * 总并发 = 活跃项目数 × PER_PROJECT_CONCURRENCY，项目一多就没有天花板。
+ * 实测 100 租户 = 200 并发时（见 docs/演练报告-积压消费归因-第一阶段.md）：
+ *   · 20 万条积压在 90 秒内被消费完（约 2200 events/s）
+ *   · 磁盘队列深度冲到 88（正常 <1），而 CPU 只用了 11~36%
+ *   · api 的 p99 从 180ms 劣化到 4629ms
+ * 根因不是 CPU 抢不到（api 的 schedstat 等待时间反而下降），而是 200 个事务
+ * 同时往 PG 砸写入，脏页产生速度远超 checkpoint 刷盘速度，把磁盘堵死。
+ *
+ * 把 200 压到 16，写入峰值降一个数量级 —— 代价是消费变慢、积压变长。
+ * 这是刻意的取舍：**积压是 P1，上报是 P0**。
+ *
+ * 默认 16 是保守起点，正确值应实测校准：同负载下扫 16 / 32 / 64，
+ * 取"磁盘队列明显降、消费还没慢到离谱"的那个点。
+ */
+const GLOBAL_CONCURRENCY = (() => {
+  const raw = Number(process.env.WORKER_GLOBAL_CONCURRENCY ?? 16);
+  if (!Number.isInteger(raw) || raw < 1) {
+    throw new Error(
+      `WORKER_GLOBAL_CONCURRENCY 必须是正整数，当前是 ${String(
+        process.env.WORKER_GLOBAL_CONCURRENCY,
+      )}`,
+    );
+  }
+  return raw;
+})();
 
 /**
  * 多久扫一次项目表。
@@ -54,6 +93,12 @@ export class ProjectWorkerManager implements OnModuleInit, OnModuleDestroy {
   private readonly names = new Map<string, string>();
   private readonly connection: ConnectionOptions = buildRedisConnection();
 
+  /**
+   * 跨所有项目的全局名额。进程内唯一，不跨机 ——
+   * 多实例部署时它是"每实例上限"，总并发 = 实例数 × GLOBAL_CONCURRENCY。
+   */
+  private readonly limiter = new Semaphore(GLOBAL_CONCURRENCY);
+
   private timer?: NodeJS.Timeout;
   /** 防止上一轮同步还没跑完（DB 慢时）又叠一轮 */
   private syncing = false;
@@ -69,11 +114,21 @@ export class ProjectWorkerManager implements OnModuleInit, OnModuleDestroy {
   async onModuleInit(): Promise<void> {
     await this.sync();
     this.timer = setInterval(() => void this.sync(), SYNC_INTERVAL_MS);
+
+    // 启动时把"名义并发 vs 实际并发"打出来：租户数一多，这两个数会差一个
+    // 数量级，排查消费慢时第一件事就是看这条日志
+    this.logger.log(
+      `全局消费并发上限 ${GLOBAL_CONCURRENCY}（每项目 ${PER_PROJECT_CONCURRENCY}，` +
+        `${this.workers.size} 个项目 → 名义 ${this.workers.size * PER_PROJECT_CONCURRENCY}，` +
+        `实际受全局上限约束）`,
+    );
   }
 
   async onModuleDestroy(): Promise<void> {
     if (this.timer !== undefined) clearInterval(this.timer);
-    await Promise.all([...this.workers.values()].map((worker) => this.closeQuietly(worker)));
+    await Promise.all(
+      [...this.workers.values()].map((worker) => this.closeQuietly(worker)),
+    );
     this.workers.clear();
   }
 
@@ -128,7 +183,9 @@ export class ProjectWorkerManager implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       // 同步失败不能杀掉 worker 进程：已经建好的 Worker 还在正常工作，
       // 下一轮 sync 会补齐新增的项目
-      this.logger.error(`同步项目队列失败（${SYNC_INTERVAL_MS / 1000}s 后重试）: ${String(err)}`);
+      this.logger.error(
+        `同步项目队列失败（${SYNC_INTERVAL_MS / 1000}s 后重试）: ${String(err)}`,
+      );
     } finally {
       this.syncing = false;
     }
@@ -139,8 +196,21 @@ export class ProjectWorkerManager implements OnModuleInit, OnModuleDestroy {
 
     const worker = new Worker<ErrorEventJobData>(
       queueName,
-      // 处理器是个普通方法：S7 之后消费逻辑不再和"监听哪条队列"绑定
-      (job: Job<ErrorEventJobData>) => this.processor.handle(job),
+      // 处理器是个普通方法：S7 之后消费逻辑不再和"监听哪条队列"绑定。
+      //
+      // 外面包一层全局名额：抢不到就 await，job 留在 BullMQ 的 slot 里等，
+      // 不占 CPU、不占数据库连接、不产生任何写入 —— 这正是压制磁盘 IO 峰值
+      // 的关键（200 个 job 同时 UPDATE 会把 checkpoint 刷盘速度甩开）。
+      async (job: Job<ErrorEventJobData>) => {
+        await this.limiter.acquire();
+        try {
+          return await this.processor.handle(job);
+        } finally {
+          // finally 保证异常/超时路径也归还名额，
+          // 否则漏一个就永久少一份并发，且不会有任何报错
+          this.limiter.release();
+        }
+      },
       { connection: this.connection, concurrency: PER_PROJECT_CONCURRENCY },
     );
 
