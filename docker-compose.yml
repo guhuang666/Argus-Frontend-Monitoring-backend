@@ -70,8 +70,11 @@ services:
   #    或从镜像仓库 docker pull）。compose 只负责"用哪个镜像"，不负责"怎么构建"。
   #    本地构建：docker build --target migrate -t argus-migrate .
   #    （缺了 image 名就只剩 build 一条路，服务器上没有源码时必然失败）
+  # 镜像地址可被环境变量覆盖 —— CD 部署时只改服务器上的 .env，
+  # 不用 sed 去改这个文件（改 YAML 比改变量更容易改坏）。
+  # 语法 ${VAR:-默认值}：不设变量时行为与原来完全一致。
   migrate:
-    image: crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-migrate
+    image: ${MIGRATE_IMAGE:-crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-migrate}
     environment:
       DATABASE_URL: postgresql://argus:argus@postgres:5432/argus?schema=public
       # seed.cjs 用这两个建管理员账号；不传就用脚本里的默认值
@@ -87,7 +90,7 @@ services:
   # ⚠️ 只声明 image、不写 build（理由同 migrate，见上）。
   #    本地构建：docker build -t argus-backend .
   api:
-    image: crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-backend
+    image: ${BACKEND_IMAGE:-crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-backend}
     environment:
       DATABASE_URL: postgresql://argus:argus@postgres:5432/argus?schema=public
       REDIS_HOST: redis
@@ -109,7 +112,7 @@ services:
 
   worker:
     # 和 api 共用同一个镜像，此处不再声明 build
-    image: crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-backend
+    image: ${BACKEND_IMAGE:-crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-backend}
     # 同一个镜像，换入口：worker 只消费队列，没有 HTTP 端口
     command: ["node", "dist/src/worker.js"]
     environment:
@@ -137,7 +140,7 @@ services:
   # 只声明 image，不写 build：镜像由手动构建产出，与后端保持同一种工作方式。
   #   docker build -t argus-dashboard E:\Argus\dashboard
   web:
-    image: argus-dashboard
+    image: ${DASHBOARD_IMAGE:-argus-dashboard}
     # 宿主机 8080 → 容器 80（避开 api 占用的 3000）
     ports: ["8080:80"]
     depends_on:
