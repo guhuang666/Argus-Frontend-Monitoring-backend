@@ -312,6 +312,143 @@ e2e 的环境变量集中在 `test/e2e-setup.ts`（`setupFiles`，早于一切�
 
 ---
 
+## 端到端跑通：从注册账号到看板看到数据
+
+前面第 4 节只让后端跑起来。这一节走完整条链路：**建项目 → 装 SDK → 上报 → 看板验证 → 符号化还原**。
+
+### 0. 三个仓库分别是什么
+
+| 仓库 | 内容 | 技术栈 |
+|---|---|---|
+| **backend**（本仓库） | 接入 API + 消费 worker | NestJS + Prisma + PostgreSQL + BullMQ |
+| dashboard | 看板前端 | React + Vite + antd |
+| Argus-Util | 浏览器 SDK + Sourcemap 上传 CLI | TypeScript + tsup |
+
+一条错误数据的旅程：
+
+```
+浏览器 SDK ──POST /api/v1/error/batch（X-Argus-Key）──▶ API
+                                                        │ 写 error_events
+                                                        │ 入队 BullMQ（每项目一条队列）
+                                                        ▼
+                                                     响应 201
+                                                        │
+                                                   worker 消费
+                                                   ├ 解析堆栈
+                                                   ├ Sourcemap 还原（有 map 才做）
+                                                   ├ 算指纹、归并到 error_groups
+                                                   └ 累加 issue_stats_hourly
+                                                        │
+                                                        ▼
+                                             dashboard 只读聚合表
+```
+
+### 1. 起服务
+
+```bash
+docker compose up -d      # 或者按 4.1 本地开发，起 API + worker 两个进程
+```
+
+打开 http://localhost:8080 ，注册一个账号。
+
+### 2. 建项目，拿两把钥匙
+
+看板 → 新建项目 → 会生成两把钥匙：
+
+| 钥匙 | 前缀 | 谁用 | 放哪儿 |
+|---|---|---|---|
+| **公钥** | `argus_pub_...` | 浏览器 SDK | 请求头 `X-Argus-Key` |
+| **私钥** | `argus_sec_...` | 上传 sourcemap 的 CLI | 请求头 `Authorization: Bearer` |
+
+公钥只能写（上报），私钥只能管（上传 map），两者能力完全不同，别混用。
+
+### 3. 在测试项目里装 SDK
+
+```bash
+npm i https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/releases/download/v0.3.0/argus-util-0.3.0.tgz
+```
+
+网络不通时可以挂代理，或者改成装本地 tgz 的路径。
+
+### 4. 在入口文件里初始化
+
+```ts
+// main.tsx —— 必须在模块作用域执行，不能放进 useEffect
+import { initArgus } from 'argus-util'
+
+initArgus({
+  key: 'argus_pub_xxx',        // 第 2 步的公钥
+  release: 'web@1.0.0',        // 版本号，稍后 CLI 上传 map 时要用同一个
+  environment: 'development',
+})
+```
+
+> ⚠️ **不能写进 `useEffect`**：React StrictMode 下会执行两次，装两套监听，结果是每条错误上报两份、面包屑也翻倍。
+
+SDK 没有 `captureException` / `setUser` 这类手动 API，它只做自动采集：错误三通道（`onerror` / `unhandledrejection` / 资源加载失败）、面包屑四类（点击 / 路由 / 请求 / 控制台，环形缓冲 50 条）、Web Vitals、会话（30 分钟无活动切新会话）。
+
+### 5. 启动测试项目，触发三类异常
+
+分别制造：**未捕获异常**、**未处理的 Promise 拒绝**、**资源加载 404**。三类对应 SDK 的三条采集通道，互不干扰。
+
+### 6. 去三个模块验收
+
+| 模块 | 应该看到 |
+|---|---|
+| **概览** | 错误总数上升，趋势图有数据点 |
+| **问题** | 重复的异常被归并成**一个问题**，`times_seen` 累加；但「责任位置」还是 `index-xxx.js:1:48213` 这种**压缩后的位置** |
+| **性能** | LCP / CLS / INP 三个 Web Vitals 指标 |
+
+第 6 步里"责任位置看不懂"是**正常现象**——那是打包产物的位置。要还原成源码位置，得做第 7 步。
+
+### 7. 上传 sourcemap，让堆栈变成源码位置
+
+```bash
+# ① 构建时产出 .map 文件
+#    vite.config.ts:  build: { sourcemap: 'hidden' }
+#    用 'hidden' 而不是 true：生成 map 但不在 js 末尾留 sourceMappingURL，
+#    否则浏览器 DevTools 会自动加载，等于把源码公开给所有访客
+
+npm run build        # dist/ 里会出现 index-xxx.js.map
+
+# ② 项目根目录的 .env 写私钥（CLI 只读当前工作目录，不读环境变量）
+#    ARGUS_SECRET="argus_sec_xxx"
+
+# ③ 上传
+npx argus-cli --release "web@1.0.0" --dir ./dist
+#   --release 必须和 SDK initArgus 里的 release 逐字节一致
+
+# ④ 再触发一次异常，回「问题」模块看，责任位置变成 src/pages/XXX.tsx:42
+```
+
+> ⚠️ **本地验证必须 `npm run build` + `npm run preview`，不能用 `npm run dev`**。
+> dev 模式下堆栈本来就指向源码，不需要符号化；只有构建产物才需要 map。
+
+### 8. 常见偏差
+
+| 现象 | 原因 |
+|---|---|
+| 上报返回 201 但看板没数据 | worker 没起。全容器模式用 `docker compose ps` 确认 worker 在跑 |
+| 「责任位置」一直是压缩位置 | `release` 和 CLI 上传时不一致；或者根本没上传 map |
+| SDK 完全不生效 | `initArgus` 写进了 `useEffect`；或者公钥填错（有 30 秒缓存） |
+| 上报 401 | 请求头不是 `X-Argus-Key`，或者项目已停用 |
+| 事件入库了但不归并 | worker 没起，或 `error-events-dlq` 有积压（DLQ 没有消费者，只能人工看） |
+
+---
+
 ## 14. 许可
 
 内部项目，未附开源许可。
+
+---
+
+## 相关文档
+
+| 想知道什么 | 看哪里 |
+|---|---|
+| 系统怎么拆的、一条错误怎么流动 | [设计：架构](docs/设计-架构.md) |
+| 表结构、分区、索引为什么这么建 | [设计：数据模型](docs/设计-数据模型.md) |
+| Sourcemap 原理、堆栈怎么还原成源码 | [设计：Sourcemap 与符号化](docs/设计-Sourcemap与符号化.md) |
+| 接口能扛多少、瓶颈在哪 | [压测报告](docs/压测报告.md) |
+| 故障演练：熔断降级 / 积压影响 | [熔断降级](docs/演练报告-熔断降级对比实验.md) · [Worker 积压](docs/演练报告-Worker积压对API上报的影响.md) |
+| **全部文档索引** | [docs/README.md](docs/README.md) |
