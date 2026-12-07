@@ -27,6 +27,8 @@ TypeError: Cannot read properties of undefined
 
 **Sourcemap 就是一张"位置对照表"**，把压缩后的位置翻译回源码位置。
 
+<img src="./images/symbolicate-01-compressed-location.png" width="720" alt="问题模块显示的是压缩后的位置">
+
 ---
 
 ## 2. 第一步：让构建产出 `.map`
@@ -50,11 +52,16 @@ export default defineConfig({
 
 **本项目用 `'hidden'`**：map 文件要交给后端做符号化，但不能让浏览器自动加载。
 
+<img src="./images/symbolicate-02-vite-config.png" width="720" alt="在 vite.config.ts 里配 sourcemap">
+<img src="./images/symbolicate-03-build-output.png" width="720" alt="npm run build 后产出 .map 文件">
+
 ---
 
 ## 3. `.map` 文件里有什么
 
 它是一个 **JSON 文件**，遵循 Source Map Revision 3 规范，只有五六个字段：
+
+<img src="./images/symbolicate-04-map-json.png" width="720" alt=".map 文件的 JSON 内容">
 
 ```json
 {
@@ -106,6 +113,10 @@ AAAA,GACA;AACA
  第1行第1段 第1行第2段  第2行
 ```
 
+用解析库把它展开后，就变成一眼能看懂的多层数组：
+
+<img src="./images/symbolicate-05-mappings-array.png" width="720" alt="mappings 解析后的嵌套数组">
+
 ### 4.3 只有两个标点要记
 
 | 标点 | 含义 |
@@ -147,6 +158,8 @@ originalPositionFor(map, { line: 1, column: 48213 })
 
 `argus-cli` 做这件事。它扫构建产物目录，把每个 `.map` 传到服务端并绑定到某个 `release`。
 
+<img src="./images/symbolicate-06-cli-entries.png" width="720" alt="argus-util 里的两个入口：SDK 和 CLI">
+
 ```bash
 # ① 只看清单，不联网、不需要私钥（建议每次都先跑）
 npx argus-cli --release "web@1.0.0" --dir ./dist --dry-run
@@ -156,6 +169,15 @@ npx argus-cli --release "web@1.0.0" --dir ./dist
 ```
 
 清单里显示的是 **`.js` 的路径**（不是 `.map`），因为浏览器堆栈里出现的就是 `.js`。
+
+私钥从**当前工作目录**的 `.env` 读（只认 cwd，不读 shell 环境变量）：
+
+```ini
+ARGUS_SECRET="argus_sec_xxxxxxxx"
+```
+
+<img src="./images/symbolicate-07-env-secret.png" width="720" alt="在 .env 里配置私钥">
+<img src="./images/symbolicate-08-cli-upload.png" width="720" alt="执行上传命令">
 
 ### 5.1 `artifact_path` 存什么
 
@@ -198,6 +220,10 @@ worker 消费
 **符号化是按帧独立的**，不是整条事件全有或全无。同一条堆栈里可以前几帧还原成功、后面几帧保持压缩位置。
 
 **还原失败不抛错**，只降级显示压缩位置——否则会为了少一张 map 把整条真实错误推进死信队列。
+
+上传成功后再报一次错，看板上「责任位置」就会变成源码位置：
+
+<img src="./images/symbolicate-09-done.png" width="720" alt="符号化完成后的责任位置">
 
 ---
 

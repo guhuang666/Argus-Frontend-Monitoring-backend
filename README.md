@@ -351,6 +351,8 @@ docker compose up -d      # 或者按 4.1 本地开发，起 API + worker 两个
 
 打开 http://localhost:8080 ，注册一个账号。
 
+<img src="./docs/images/quickstart-01-register.png" width="720" alt="注册账号">
+
 ### 2. 建项目，拿两把钥匙
 
 看板 → 新建项目 → 会生成两把钥匙：
@@ -362,6 +364,9 @@ docker compose up -d      # 或者按 4.1 本地开发，起 API + worker 两个
 
 公钥只能写（上报），私钥只能管（上传 map），两者能力完全不同，别混用。
 
+<img src="./docs/images/quickstart-02-create-project.png" width="720" alt="新建项目">
+<img src="./docs/images/quickstart-03-keys.png" width="720" alt="公钥与私钥">
+
 ### 3. 在测试项目里装 SDK
 
 ```bash
@@ -369,6 +374,8 @@ npm i https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/releas
 ```
 
 网络不通时可以挂代理，或者改成装本地 tgz 的路径。
+
+<img src="./docs/images/quickstart-04-npm-install.png" width="720" alt="安装 SDK">
 
 ### 4. 在入口文件里初始化
 
@@ -387,9 +394,14 @@ initArgus({
 
 SDK 没有 `captureException` / `setUser` 这类手动 API，它只做自动采集：错误三通道（`onerror` / `unhandledrejection` / 资源加载失败）、面包屑四类（点击 / 路由 / 请求 / 控制台，环形缓冲 50 条）、Web Vitals、会话（30 分钟无活动切新会话）。
 
+<img src="./docs/images/quickstart-05-init-sdk.png" width="720" alt="在入口文件初始化">
+
 ### 5. 启动测试项目，触发三类异常
 
 分别制造：**未捕获异常**、**未处理的 Promise 拒绝**、**资源加载 404**。三类对应 SDK 的三条采集通道，互不干扰。
+
+<img src="./docs/images/quickstart-06-dev-server.png" width="720" alt="启动测试项目">
+<img src="./docs/images/quickstart-07-three-errors.png" width="720" alt="三类异常">
 
 ### 6. 去三个模块验收
 
@@ -400,6 +412,9 @@ SDK 没有 `captureException` / `setUser` 这类手动 API，它只做自动采�
 | **性能** | LCP / CLS / INP 三个 Web Vitals 指标 |
 
 第 6 步里"责任位置看不懂"是**正常现象**——那是打包产物的位置。要还原成源码位置，得做第 7 步。
+
+<img src="./docs/images/quickstart-08-issues-merged.png" width="720" alt="问题模块：归并后的压缩位置">
+<img src="./docs/images/quickstart-09-performance.png" width="720" alt="性能模块：三个 Web Vitals">
 
 ### 7. 上传 sourcemap，让堆栈变成源码位置
 

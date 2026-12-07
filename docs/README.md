@@ -11,10 +11,9 @@
 
 | 我想…… | 看这里 | 类型 |
 |---|---|---|
-| **把服务跑起来** | [backend README §4 快速开始](../README.md#4-快速开始) | 上手 |
-| **从注册账号到看板看到数据，走完整条链路** | [backend README「端到端跑通」](../README.md#端到端跑通从注册账号到看板看到数据) | 上手 |
-| 在业务项目里接入 SDK | [Argus-Util README](https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/tree/main/README.md) | 接入 |
-| 上传 sourcemap、让堆栈变可读 | 同上 §3，原理见[设计：Sourcemap 与符号化](./设计-Sourcemap与符号化.md) | 接入 + 原理 |
+| **从零跑通全流程**：起服务 → 建项目 → 接入 SDK → 看板验收 → 符号化 | [backend README「端到端跑通」](../README.md#端到端跑通从注册账号到看板看到数据)（带截图） | 上手 |
+| SDK 的配置项与上报契约 | [Argus-Util README](https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/tree/main/README.md) | 接入 |
+| 上传 sourcemap 的原理 | [设计：Sourcemap 与符号化](./设计-Sourcemap与符号化.md) | 原理 |
 | **理解系统怎么拆的、一条错误怎么流动** | [设计：架构](./设计-架构.md) | 设计 |
 | 看表结构、分区、索引为什么这么建 | [设计：数据模型](./设计-数据模型.md) | 设计 |
 | 改看板前端 | [dashboard README](https://github.com/guhuang666/Argus-Frontend-Monitoring-Dashboard/tree/master/README.md) | 开发 |
