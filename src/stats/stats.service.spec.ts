@@ -390,9 +390,14 @@ describe('StatsService', () => {
 
       await service.overview(PROJECT, '24h');
 
+      // 锚点用 `WITH ev AS`：topIssues 把「按事件数」和「按受影响用户」两个子查询
+      // 收进了两个 CTE（ev / us），一条 SQL 同时算出两个指标。
+      // 早先它是 `FROM issue_stats_hourly s` 直接 JOIN，那个别名现在已经不存在了。
+      // 不能用 `issue_stats_hourly` 当锚点 —— summary 和 trend 里也各出现一次，
+      // 会匹配到 4 条。
       const rankSqls = calls
         .map(renderSql)
-        .filter((sql) => sql.includes('issue_stats_hourly s'));
+        .filter((sql) => sql.includes('WITH ev AS'));
       expect(rankSqls).toHaveLength(2);
       expect(rankSqls.some((sql) => sql.includes('ORDER BY events DESC'))).toBe(
         true,
