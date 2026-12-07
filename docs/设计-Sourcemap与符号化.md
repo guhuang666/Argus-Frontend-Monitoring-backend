@@ -2,7 +2,7 @@
 
 > 这份文档回答：**报错堆栈为什么看不懂？`.map` 文件里到底有什么？CLI 是怎么把它变成可读位置的？**
 >
-> 操作步骤见 [backend README 的「端到端跑通」第 7 步](../backend/README.md#7-上传-sourcemap让堆栈变成源码位置)。这份文档只讲原理。
+> 操作步骤见 [backend README 的「端到端跑通」第 7 步](../README.md#7-上传-sourcemap让堆栈变成源码位置)。这份文档只讲原理。
 
 ---
 
