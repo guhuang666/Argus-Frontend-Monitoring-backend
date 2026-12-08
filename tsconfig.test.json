@@ -1,0 +1,20 @@
+{
+  // 只给 test/ 做的类型检查配置 —— `nest build` 用的是 tsconfig.build.json，
+  // 它显式 exclude 了 test/，于是 e2e 从来没有被任何一次 tsc 检查过。
+  //
+  // 代价是「改了 schema 忘改测试」这类错误只能等 e2e 真跑起来（需要 Docker + PG）
+  // 才暴露，而 CI 直到 2026-11 那次分区迁移后才第一次真正执行 e2e。
+  // 这个配置把其中**能在编译期发现的那部分**提前到 `npm run typecheck:test`。
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    // 只检查、不产出：产物永远由 nest build 负责，这里不该往 dist 写东西
+    "noEmit": true,
+    "incremental": false,
+    "declaration": false,
+    "sourceMap": false
+  },
+  // 只列 test/**：src/** 已经由 tsconfig.build.json 覆盖，重复列出只会
+  // 让同一个错误在两处各报一次。被 test 引用的 src 文件仍会被自动拉进来检查。
+  "include": ["test/**/*.ts"],
+  "exclude": ["node_modules", "dist"]
+}

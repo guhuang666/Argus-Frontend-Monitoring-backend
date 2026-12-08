@@ -66,6 +66,15 @@ jobs:
       - run: npx prisma generate
 
       - run: npm run build
+
+      # ── e2e 的类型检查（两个盲区的补丁）──────────────────────────────
+      # `npm run build` 用的是 tsconfig.build.json，它 exclude 了 test/；
+      # 而 ts-jest 因为 tsconfig 里开了 isolatedModules，只转译、不做类型检查。
+      # 两处都不检查 → e2e 是**完全无类型保护**的代码，只能等真跑起来才发现问题。
+      # 实证：分区迁移把主键改成 (event_id, timestamp) 后，e2e 仍按单列 event_id
+      # 查数据，这一步 3 秒就能报出来，却让 CI 白跑了一次完整的 e2e。
+      - run: npm run typecheck:test
+
       - run: npm test
 
       # ── e2e ────────────────────────────────────────────────────────────
