@@ -1,50 +1,84 @@
+# ═══════════════════════════════════════════════════════════════════════════
 # Argus 环境编排：PostgreSQL + Redis + migrate + api + worker + web
+# ═══════════════════════════════════════════════════════════════════════════
 #
-# ⚠️ 本文件【只声明镜像，不做构建】—— 镜像必须先手动构建好：
-#   docker build -t argus-backend .                     （api / worker 共用）
-#   docker build --target migrate -t argus-migrate .    （一次性迁移容器）
-#   docker build -t argus-dashboard ../dashboard        （web）
-# 镜像缺失时 compose 会尝试 docker pull 并失败，【不会】自动构建 —— 这是有意的：
-# 云端部署没有源码和构建网络，宁可明确报错，也不要悄悄在服务器上跑 npm ci。
+# 同一份文件同时用于【本地开发】和【云端服务器】，靠 .env 里的变量区分环境。
 #
-# 在 backend 目录执行：
-#   docker compose up -d                    拉起全部
+#   · 本地开发：docker compose up -d postgres redis   然后 npm run dev
+#   · 云端部署：CI 只改 .env 里的三个 *_IMAGE，再 up -d migrate api worker。
+#               不改本文件 —— 改 YAML 比改变量容易改坏。
+#
+# ── 为什么镜像地址必须是变量，不能写死 tag ────────────────────────────────
+# 写死 tag 的话，docker compose pull 会认为"本地已有同名镜像"而不去拉，
+# 部署就变成"流水线全绿，但跑的还是旧代码"。这类事故排查起来极其费时，
+# 所以三个业务镜像用 ${VAR:?} —— 缺变量直接启动失败，宁可明确报错。
+#
+# ── 变量清单（compose 自动加载同目录的 .env）──────────────────────────────
+#   必填  BACKEND_IMAGE      api / worker 共用，完整地址含 tag
+#         MIGRATE_IMAGE      一次性迁移容器，完整地址含 tag
+#         DASHBOARD_IMAGE    nginx 静态站，完整地址含 tag
+#         JWT_SECRET         缺失时 API 拒绝启动（fail-closed）
+#   可选  POSTGRES_IMAGE / REDIS_IMAGE   默认走 ACR 公网地址；
+#                                      服务器上建议在 .env 改成 -vpc 内网地址
+#         POSTGRES_PASSWORD  默认 argus（见下方警告）
+#         ADMIN_EMAIL / ADMIN_PASSWORD   seed 脚本建管理员账号用
+#         RATE_LIMIT_ENABLED=false       关闭上报限流（仅压测时需要）
+#
+# ── 端口一览 ──────────────────────────────────────────────────────────────
+#   8080  web（宿主机 8080 → 容器内 80）—— 唯一对公网开放的端口
+#   3000  api         只绑 127.0.0.1，外部一律走 web 的 /api 反代
+#   5432  PostgreSQL  只绑 127.0.0.1
+#   6379  Redis       只绑 127.0.0.1
+#
+#   ⚠️ 为什么必须显式写 127.0.0.1：
+#      省略 host_ip 的 "5432:5432" 等价于 "0.0.0.0:5432" —— 监听【所有网卡】，
+#      公网可达。而且 Docker 是直接往 iptables 的 nat 表插规则，规则位置在
+#      ufw / firewalld 的过滤链【之前】，所以开防火墙也挡不住它。
+#      能挡住它的只有这里。这不是洁癖，是唯一可靠的一层。
+#
+# ── 常用命令 ──────────────────────────────────────────────────────────────
+#   docker compose up -d                   拉起全部
 #   docker compose up -d postgres redis     只起依赖（本机 npm run dev 时用）
-#   docker compose ps                       看状态
-#   docker compose logs -f api              看某个服务的日志
-#   docker compose down                     收工 —— 不要加 -v，加了会连数据卷一起删
+#   docker compose ps
+#   docker compose logs -f api
+#   docker compose config | grep image:     确认变量解析成了什么
+#   docker compose down                     ← 绝对不要加 -v
 #
-# 端口一览：
-#   8080  web（宿主机 8080 → 容器内 80）
-#   3000  api（容器）
-#   5432  PostgreSQL
-#   6379  Redis
-#
-# 平台自监控（Prometheus / Grafana）已移出本文件，原因见下方 services 末尾的注释。
-# 两种开发方式并存：
-#   · 容器化：docker compose up -d api worker
-#   · 本机 node（更快、能断点）：docker compose up -d postgres redis，然后 npm run dev
-# ⚠️ 两者都占 3000 端口，不要同时开。
-#
-# 数据存放：PostgreSQL 的数据在具名卷 argus-pg-data 里；容器删了它还在，
-# 只有 down -v 才会真正删除。sourcemap 落盘在 argus-uploads 卷里，api 与 worker 共用。
+# ⚠️ down -v 会把 argus-pg-data 卷一起删掉，数据库直接清零。
+# ═══════════════════════════════════════════════════════════════════════════
 
-# 项目名显式钉死为 argus。
-# 历史原因：本目录原名是中文（终极项目），Compose 取目录名做项目名时会被规整成
-# 空串，报 "project name must not be empty"，所有 docker compose 命令都会失败。
-# 目录现已改名为 Argus，默认推导结果本就是 argus，这一行保留是为了让项目名
-# （以及由此派生的网络名、容器名 argus-postgres-1）不随目录改名而漂移。
+# 项目名钉死为 argus：容器名（argus-api-1）、网络名都由它派生。
+# 历史原因：本目录原名是中文（终极项目），Compose 取目录名做项目名时会被
+# 规整成空串，报 "project name must not be empty"，所有命令都会失败。
+# 目录现已改名 Argus，这一行保留是为了让项目名不随目录改名而漂移。
 name: argus
+
+# 日志轮转模板，被下面每个服务用 `logging: *default-logging` 引用。
+# 不配的话 json-file 默认【无上限】，日志会一路涨到写满磁盘 ——
+# 这是"服务器跑了一个月突然全挂"最常见的原因之一。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # 默认走 ACR 的【公网】地址 —— 本地开发不用额外登录就能拉。
+    # 服务器上在 .env 里改成 -vpc 内网地址：走内网、快、不计外网流量费。
+    image: ${POSTGRES_IMAGE:-crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:postgres-16-alpine}
+    restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_DB: argus
       POSTGRES_USER: argus
-      # 本地开发口令，仅监听本机端口；不要复用到其他环境
-      POSTGRES_PASSWORD: argus
-    ports: ["5432:5432"]
+      # ⚠️ 这个口令只在【数据卷第一次初始化】时生效。
+      #    事后改它不会改已有数据库里的密码，反而会让 api 拿着新口令去连旧库
+      #    → 全部连不上。真要改密码必须进容器 ALTER USER，见 README。
+      # ⚠️ 口令含 @ : / ? # 等字符时要 URL 编码，否则 DATABASE_URL 会被截断；
+      #    最省事是只用字母数字和下划线。
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-argus}
+    ports: ["127.0.0.1:5432:5432"]
     volumes: ["pg-data:/var/lib/postgresql/data"]
     # api / worker 用 depends_on 的 service_healthy 等它就绪。
     # 少了这条 healthcheck，compose 会直接报 "dependency has no healthcheck"。
@@ -55,28 +89,30 @@ services:
       retries: 10
 
   redis:
-    image: redis:7-alpine
-    # 未挂卷：重启后队列里的数据会丢（开发期可接受）。
-    # 若要做到重启不丢任务，再加具名卷并开启 AOF 持久化。
-    ports: ["6379:6379"]
+    image: ${REDIS_IMAGE:-crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:redis-7-alpine}
+    restart: unless-stopped
+    logging: *default-logging
+    # 只绑本机，理由同 postgres。
+    # ⚠️ 未挂卷、未开 AOF：重启后队列数据会丢。
+    #    影响面：已入库但还没被归并的事件，processed_at 仍是 NULL，
+    #    worker 恢复后需要靠补扫任务捞回（该任务尚未实现，属已知缺口）。
+    ports: ["127.0.0.1:6379:6379"]
 
-  # ── 应用进程（M7-T6 一键全栈）──────────────────────────────────────────
-  # 一次性任务容器：跑 `prisma migrate deploy && node scripts/seed.cjs`。
-  # 跑完退出（exited 0），api / worker 才启动 —— 迁移失败就别带病上线。
-  # 它用的是 Dockerfile 的 migrate 阶段（保留 devDeps，含 prisma CLI），
-  # 不进最终交付镜像。
+  # ── 一次性迁移容器 ─────────────────────────────────────────────────────
+  # 跑 `prisma migrate deploy && node scripts/seed.cjs`，跑完退出（exited 0），
+  # api / worker 才启动 —— 迁移失败就别带病上线。
   #
-  # ⚠️ 只声明 image、不写 build：部署时镜像由外部提供（本地构建后 docker load，
-  #    或从镜像仓库 docker pull）。compose 只负责"用哪个镜像"，不负责"怎么构建"。
-  #    本地构建：docker build --target migrate -t argus-migrate .
-  #    （缺了 image 名就只剩 build 一条路，服务器上没有源码时必然失败）
-  # 镜像地址可被环境变量覆盖 —— CD 部署时只改服务器上的 .env，
-  # 不用 sed 去改这个文件（改 YAML 比改变量更容易改坏）。
-  # 语法 ${VAR:-默认值}：不设变量时行为与原来完全一致。
+  # ⚠️ 每次 up 都会把它重启一次（image tag 变了就会重建），也就是 seed 会重复
+  #    执行。seed 若不幂等（比如会重置管理员密码），每次部署都会被改回去。
+  #
+  # ⚠️ 它用的是 Dockerfile 的 migrate 阶段：保留 devDeps 与 prisma CLI，
+  #    体积约 1.5GB，只在这一个一次性容器里用，绝不塞进常驻的 api 镜像。
   migrate:
-    image: ${MIGRATE_IMAGE:-crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-migrate}
+    image: ${MIGRATE_IMAGE:?MIGRATE_IMAGE 未设置，请在 .env 里指定完整镜像地址}
+    restart: "no"
+    logging: *default-logging
     environment:
-      DATABASE_URL: postgresql://argus:argus@postgres:5432/argus?schema=public
+      DATABASE_URL: postgresql://argus:${POSTGRES_PASSWORD:-argus}@postgres:5432/argus?schema=public
       # seed.cjs 用这两个建管理员账号；不传就用脚本里的默认值
       ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@argus.local}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-argus-admin-2026}
@@ -84,21 +120,27 @@ services:
       postgres:
         condition: service_healthy
 
-  # api 与 worker 共用同一个镜像，只靠 command 区分入口。
-  # 容器网络里互相访问用服务名 postgres / redis —— 不是 127.0.0.1。
-  #
-  # ⚠️ 只声明 image、不写 build（理由同 migrate，见上）。
-  #    本地构建：docker build -t argus-backend .
+  # ── API ────────────────────────────────────────────────────────────────
+  # 与 worker 共用同一个镜像，只靠 command 区分入口。
+  # 容器之间互相访问用服务名 postgres / redis —— 不是 127.0.0.1。
   api:
-    image: ${BACKEND_IMAGE:-crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-backend}
+    image: ${BACKEND_IMAGE:?BACKEND_IMAGE 未设置，请在 .env 里指定完整镜像地址}
+    restart: unless-stopped
+    logging: *default-logging
     environment:
-      DATABASE_URL: postgresql://argus:argus@postgres:5432/argus?schema=public
+      DATABASE_URL: postgresql://argus:${POSTGRES_PASSWORD:-argus}@postgres:5432/argus?schema=public
       REDIS_HOST: redis
-      # 从 backend/.env 读：compose 会自动加载同目录的 .env 做变量替换
-      JWT_SECRET: ${JWT_SECRET}
+      # 鉴权模块 fail-closed：这里用 :? 而不是 :-，缺了直接拒绝启动。
+      # 否则 JWT 会用空密钥签发 —— 任何人都能伪造登录态进任何组织。
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 未设置，请先在 .env 里配置}
       PORT: "3000"
-      RATE_LIMIT_ENABLED: "false"   
-    ports: ["3000:3000"]
+      # 限流默认【开启】。后端只在值为字符串 false 时才关闭（ingest-rate-limit.guard）。
+      # 上报接口是公开的、公钥内联在浏览器 JS 里，线上关掉等于对所有人敞开；
+      # 只有临时压测才在 .env 里写 RATE_LIMIT_ENABLED=false。
+      RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+    # 只绑本机：外部一律走 web 的 8080 反代。
+    # /metrics 与 /api/v1/health/* 都是匿名可读的，暴露到公网等于白送运营数据。
+    ports: ["127.0.0.1:3000:3000"]
     volumes:
       # sourcemap 落盘要放在容器可写层之外，否则重建容器就丢
       - uploads:/app/uploads
@@ -111,21 +153,22 @@ services:
         condition: service_started
 
   worker:
-    # 和 api 共用同一个镜像，此处不再声明 build
-    image: ${BACKEND_IMAGE:-crpi-sww88x5d9p8jwz1v.cn-shenzhen.personal.cr.aliyuncs.com/argus-guhuang/argus-aliyun-registry:v1.1.0-backend}
-    # 同一个镜像，换入口：worker 只消费队列，没有 HTTP 端口
+    # 和 api 共用同一个镜像，只换入口
+    image: ${BACKEND_IMAGE:?BACKEND_IMAGE 未设置，请在 .env 里指定完整镜像地址}
+    restart: unless-stopped
+    logging: *default-logging
+    # worker 只消费队列，没有 HTTP 端口
     command: ["node", "dist/src/worker.js"]
     environment:
-      DATABASE_URL: postgresql://argus:argus@postgres:5432/argus?schema=public
+      DATABASE_URL: postgresql://argus:${POSTGRES_PASSWORD:-argus}@postgres:5432/argus?schema=public
       REDIS_HOST: redis
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET 未设置，请先在 .env 里配置}
     volumes:
       # 必须和 api 共用同一个卷：worker 要读 api 上传的 .map
       - uploads:/app/uploads
-    # 加了全局并发上限（WORKER_GLOBAL_CONCURRENCY）之后，关停时可能有一批 job
-    # 正卡在等名额。worker.close() 会等它们跑完，默认 10s 宽限期不够，
-    # 会被 SIGTERM 强杀 —— 那些 job 会重投，虽然有 processed_at 闸门兜着，
-    # 但会平白多做一遍活。给足时间让它自己收尾。
+    # 加了全局并发上限之后，关停时可能有一批 job 正卡在等名额。
+    # worker.close() 会等它们跑完，默认 10s 宽限期不够、会被 SIGTERM 强杀；
+    # 那些 job 会重投，虽然有 processed_at 闸门兜着，但会平白多做一遍活。
     stop_grace_period: 60s
     depends_on:
       migrate:
@@ -135,39 +178,29 @@ services:
       redis:
         condition: service_started
 
-  # ── 前端（M7-T6）───────────────────────────────────────────────────────
-  # dashboard 编译成静态文件后由 nginx 提供，并把 /api/ 反代到 api 容器。
-  # 只声明 image，不写 build：镜像由手动构建产出，与后端保持同一种工作方式。
-  #   docker build -t argus-dashboard E:\Argus\dashboard
+  # ── 前端（nginx 托管静态文件 + /api/ 反代）──────────────────────────────
+  # 浏览器看到的所有请求都发给同一个地址 → 不存在跨域问题。
   web:
-    image: ${DASHBOARD_IMAGE:-argus-dashboard}
-    # 宿主机 8080 → 容器 80（避开 api 占用的 3000）
+    image: ${DASHBOARD_IMAGE:?DASHBOARD_IMAGE 未设置，请在 .env 里指定完整镜像地址}
+    restart: unless-stopped
+    logging: *default-logging
+    # 宿主机 8080 → 容器内 80（避开 api 占用的 3000）
+    # 备案通过、上 HTTPS 之后，这里会变成纯内部端口。
     ports: ["8080:80"]
     depends_on:
       - api
 
-  # ── 平台自监控（M6-8）已移出本文件 ─────────────────────────────────────
-  # Prometheus / Grafana 只在本地开发时看指标用；云端部署不传这两个镜像，
-  # 所以不放进这份 compose —— 否则 docker compose up 会去 Docker Hub 拉
-  # prom/prometheus 与 grafana/grafana，网络不好时会卡在那里。
-  #
-  # 代价：云端没有指标面板。api 的 /metrics 端点仍在，将来要接自建监控
-  # 时直接从容器网络抓 api:3000/metrics 即可（见 deploy/prometheus/prometheus.yml）。
-  #
-  # 配置文件（prometheus.yml / alert-rules.yml / grafana provisioning）都还
-  # 留在 deploy/ 下没删；本地想看图就把这两段从 git 历史里恢复出来单独跑。
-
+  # ── 平台自监控不在本文件里 ─────────────────────────────────────────────
+  # Prometheus / Grafana 只在本地开发时看指标用；云端不跑（省内存、省两个
+  # 镜像下载）。api 的 /metrics 端点仍然存在，将来要接自建监控时从容器网络
+  # 抓 api:3000/metrics 即可。配置文件保留在 deploy/prometheus/ 与 deploy/grafana/。
 
 volumes:
+  # 卷名钉死：不写 name 的话实际卷名会是「项目名_卷名」，一旦改项目名/目录名
+  # Docker 就会建一个全新的空卷 —— 看起来像数据丢了。
   pg-data:
-    # 把真实卷名钉死。不写这一行的话，卷名会是「项目名_pg-data」（即 argus_pg-data），
-    # 一旦改了项目目录名 / 项目名，Docker 就会建一个全新的空卷 —— 看起来像数据丢了。
-    # 注意：卷名一直是 argus-pg-data，目录从「终极项目」改成 Argus 不影响已有数据。
     name: argus-pg-data
 
   # sourcemap 落盘目录。api 写、worker 读，重建容器不丢。
   uploads:
     name: argus-uploads
-
-  # 注：prometheus-data / grafana-data 已随自监控一起移出本文件
-
