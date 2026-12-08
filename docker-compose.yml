@@ -103,7 +103,8 @@ services:
   # api / worker 才启动 —— 迁移失败就别带病上线。
   #
   # ⚠️ 每次 up 都会把它重启一次（image tag 变了就会重建），也就是 seed 会重复
-  #    执行。seed 若不幂等（比如会重置管理员密码），每次部署都会被改回去。
+  #    执行。所以 seed 必须幂等：它现在只在账号不存在时创建管理员，
+  #    已存在就不碰密码（要主动重置得显式给 SEED_RESET_ADMIN_PASSWORD=1）。
   #
   # ⚠️ 它用的是 Dockerfile 的 migrate 阶段：保留 devDeps 与 prisma CLI，
   #    体积约 1.5GB，只在这一个一次性容器里用，绝不塞进常驻的 api 镜像。

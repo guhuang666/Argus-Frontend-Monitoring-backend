@@ -31,6 +31,22 @@ const PROJECT_NAME = '默认项目'
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL ?? 'admin@argus.local').trim().toLowerCase()
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? 'argus-admin-2026'
 
+/**
+ * 是否强制重置管理员密码（默认：否）。
+ *
+ * 存在的理由：migrate 容器的命令是 `prisma migrate deploy && node scripts/seed.cjs`，
+ * 也就是【每次部署都会跑一遍这个脚本】。默认重置的话，在生产环境改过的密码
+ * 会在下一次部署时被悄悄改回 .env 里的值 —— 自动化把"偶尔踩一次"变成了
+ * "每次都发生"，而且没有任何提示。
+ *
+ * 本地忘了密码时手动重置：SEED_RESET_ADMIN_PASSWORD=1 npm run seed
+ */
+const RESET_ADMIN_PASSWORD = ['1', 'true', 'yes', 'on'].includes(
+  String(process.env.SEED_RESET_ADMIN_PASSWORD ?? '')
+    .trim()
+    .toLowerCase(),
+)
+
 async function main() {
   const org = await prisma.organization.upsert({
     where: { slug: ORG_SLUG },
@@ -70,17 +86,32 @@ async function main() {
   }
 
   // ── 管理员账号（M4-S4；MVP-B 起用户直接挂 org_id）──────────────────────
-  // 为什么要"重置密码"而不是"已存在就跳过"：
-  // 这是本地开发脚本，最常见的用法是"我忘了密码，重跑一次 seed"。
-  // 跳过的话用户会被锁在门外，而唯一出路是手写脚本改库。
-  // 代价是这个脚本绝不能在生产环境跑 —— 已在 .env 的注释里写明。
+  // ⚠️ 默认【不重置密码】：账号不存在时才用它创建；已存在就原样保留。
+  //
+  // 原来的写法在 update 里带 passwordHash，理由是"本地忘了密码重跑一次就好"。
+  // 那个理由在手动跑 seed 时成立，但 migrate 容器每次部署都会执行本脚本 ——
+  // 于是线上改过的密码会被部署改回去，而且日志里一句提示都没有。
+  // 现在改成显式开关：要重置就 SEED_RESET_ADMIN_PASSWORD=1。
   //
   // MVP-B 之后不再有 organization_members 表：org_id / role 直接写在用户上。
-  // update 里也带上 org_id，是为了让"老库里的管理员"在重跑 seed 后被纠正过来。
-  const passwordHash = await hashPassword(ADMIN_PASSWORD)
+  // update 里仍带 org_id / role / isActive：这几项是幂等的，重跑可以把
+  // "老库里的管理员"纠正过来，且不影响任何人已设置的登录密码。
+  const existingAdmin = await prisma.user.findUnique({
+    where: { email: ADMIN_EMAIL },
+    select: { id: true },
+  })
+  const passwordChanged = existingAdmin === null || RESET_ADMIN_PASSWORD
+  const passwordHash = passwordChanged ? await hashPassword(ADMIN_PASSWORD) : undefined
+
   const admin = await prisma.user.upsert({
     where: { email: ADMIN_EMAIL },
-    update: { passwordHash, isActive: true, orgId: org.id, role: 'owner' },
+    update: {
+      isActive: true,
+      orgId: org.id,
+      role: 'owner',
+      // 只在显式要求重置时才带上密码，否则不动它
+      ...(passwordChanged ? { passwordHash } : {}),
+    },
     create: {
       email: ADMIN_EMAIL,
       passwordHash,
@@ -103,10 +134,13 @@ async function main() {
           created === null ? '私钥已存在且无法再读出；需要新私钥请新建一把密钥' : '请立即保存，之后不再可读',
         admin: {
           email: ADMIN_EMAIL,
-          // 明文密码只在这里打印（.env 里本来就有），方便第一次登录
-          password: ADMIN_PASSWORD,
           role: 'owner',
           orgSlug: ORG_SLUG,
+          // 只有本次真的设置/重置了密码才打印明文。
+          // 否则会让人误以为"刚才密码被改成了这个"，其实一个字都没动 ——
+          // 而"以为密码是 X、实际是 Y"是登录不上去时最难查的一种情况。
+          passwordChanged,
+          password: passwordChanged ? ADMIN_PASSWORD : null,
         },
       },
       null,

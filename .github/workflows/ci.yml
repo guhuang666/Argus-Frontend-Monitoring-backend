@@ -1,7 +1,6 @@
 name: ci
 
 # 只在 master 的推送和所有 PR 上跑。
-# 不做 tag / 定时任务：这个阶段的目标是"别把坏代码合进去"，不是发布流水线。
 on:
   push:
     branches: [master]
@@ -12,6 +11,7 @@ permissions:
   contents: read
 
 jobs:
+  # ═══════════════════════════ CI：验证代码 ═══════════════════════════
   build-and-unit:
     runs-on: ubuntu-latest
     # 防止某一步卡死把 job 拖到 6 小时上限（Actions 默认的硬超时）
@@ -71,8 +71,6 @@ jobs:
       # `npm run build` 用的是 tsconfig.build.json，它 exclude 了 test/；
       # 而 ts-jest 因为 tsconfig 里开了 isolatedModules，只转译、不做类型检查。
       # 两处都不检查 → e2e 是**完全无类型保护**的代码，只能等真跑起来才发现问题。
-      # 实证：分区迁移把主键改成 (event_id, timestamp) 后，e2e 仍按单列 event_id
-      # 查数据，这一步 3 秒就能报出来，却让 CI 白跑了一次完整的 e2e。
       - run: npm run typecheck:test
 
       - run: npm test
@@ -83,8 +81,6 @@ jobs:
       #
       # 这里必须显式覆盖 DATABASE_URL：job 级的是 ?schema=public，
       # 而迁移必须建在 e2e schema 里，否则测试会报 "relation does not exist"。
-      # （test/e2e-setup.ts 里也把 DATABASE_URL 指向 e2e schema，
-      #   两处必须是同一个值 —— 它是"建表"和"连表"的对齐点。）
       - name: 建 e2e schema（跑迁移）
         run: npx prisma migrate deploy
         env:
@@ -96,3 +92,126 @@ jobs:
           # e2e-setup.ts 优先读 E2E_DATABASE_URL，再退回内置默认值。
           # 显式传一遍，是为了"改默认值时 CI 不会悄悄连到别处"。
           E2E_DATABASE_URL: postgresql://argus:argus@127.0.0.1:5432/argus?schema=e2e
+
+  # ═══════════════════════ CD：构建镜像并上线 ═════════════════════════
+  deploy:
+    # CI 全绿才走到这里。任何一步红，服务器一个字节都不会被碰 ——
+    # 构建阶段失败时连 SSH 都还没开始，线上跑的还是旧版本。
+    needs: build-and-unit
+
+    # 只有"push 到 master"才部署。开 PR 时这个 job 直接跳过。
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # 部署不能并发，也不能被后一次取消
+    concurrency:
+      group: deploy-backend
+      cancel-in-progress: false
+
+    env:
+      IMG: ${{ vars.ACR_HOST }}/argus-guhuang/argus-aliyun-registry
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # 跨 job 传不了 $GITHUB_ENV，所以这里重新算一次。
+      # backend- 前缀用来和 dashboard 的镜像区分 —— 两者在同一个 ACR 仓库里。
+      - run: echo "TAG=backend-sha-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+
+      # 用 printf 而不是 echo：secret 里若有反斜杠不会被解释。
+      # --password-stdin 让密码只走管道，不进入命令行参数和 shell 历史。
+      - run: printf '%s' "${{ secrets.ACR_PASSWORD }}" | docker login "${{ vars.ACR_HOST }}" -u "${{ secrets.ACR_USERNAME }}" --password-stdin
+
+      - name: 构建并推送
+        run: |
+          # --provenance=false：ACR 个人版不认 BuildKit 生成的 OCI 空清单，
+          # 不加会在 push 时报 unknown manifest class
+          docker build --provenance=false -t "$IMG:$TAG" .
+          docker build --provenance=false --target migrate -t "$IMG:$TAG-migrate" .
+          docker push "$IMG:$TAG"
+          docker push "$IMG:$TAG-migrate"
+
+      - name: 部署到服务器
+        uses: appleboy/ssh-action@v1
+        env:
+          TAG: ${{ env.TAG }}
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
+          envs: TAG
+          script_stop: true
+          command_timeout: 15m
+          script: |
+            set -euo pipefail
+            cd /root/argus
+            CF=docker-compose.yml
+
+            # 前端是另一个仓库、另一组 concurrency，会和这里同时改 .env。
+            # 没有锁的话两个 sed -i 会互相覆盖（后 rename 的赢，前一个的改动丢失）。
+            exec 9>.deploy.lock
+            flock -w 600 9 || echo "⚠️ flock 不可用，继续（可能与其他部署并发）"
+
+            # compose 里 BACKEND_IMAGE / MIGRATE_IMAGE 都是 ${VAR:?}，缺了会
+            # 启动失败。这里提前拦一道，报错比 compose 的更直白。
+            for k in BACKEND_IMAGE MIGRATE_IMAGE; do
+              grep -q "^$k=" .env || { echo "❌ .env 缺 $k= 这一行"; exit 1; }
+            done
+
+            PREV_BE=$(grep -m1 '^BACKEND_IMAGE=' .env | cut -d= -f2-)
+            PREV_MG=$(grep -m1 '^MIGRATE_IMAGE=' .env | cut -d= -f2-)
+
+            # 从现有值里剥掉 ":tag"，自动继承 .env 里已经在用的仓库地址。
+            # 所以脚本不需要知道服务器用的是 VPC 内网地址还是公网地址。
+            REPO="${PREV_BE%:*}"
+            NEW_BE="$REPO:$TAG"
+            NEW_MG="$REPO:$TAG-migrate"
+
+            echo "▶ api/worker : $NEW_BE"
+            echo "▶ migrate    : $NEW_MG"
+            echo "▶ 当前       : $PREV_BE"
+
+            # 先拉镜像。拉不到就退出 —— 此时 .env 一个字没改，
+            # 正在跑的服务也没被动过，线上毫无感知。
+            docker pull "$NEW_MG"
+            docker pull "$NEW_BE"
+
+            # 两个必须一起写：只改 BACKEND_IMAGE 会造成"新 api + 旧 migrate"，
+            # 那比不部署更糟。
+            sed -i "s|^BACKEND_IMAGE=.*|BACKEND_IMAGE=$NEW_BE|" .env
+            sed -i "s|^MIGRATE_IMAGE=.*|MIGRATE_IMAGE=$NEW_MG|" .env
+
+            # sed -i 会重建文件、把权限退回 644。.env 里有 JWT_SECRET 和数据库
+            # 口令，权限放宽没有任何好处，补回来。
+            chmod 600 .env
+
+            # migrate 有 depends_on: service_completed_successfully，
+            # 迁移失败时 api/worker 不会启动，这里会非零退出。
+            if ! docker compose -f "$CF" up -d migrate api worker; then
+              echo "❌ compose up 失败（多半是迁移挂了）"
+              docker compose -f "$CF" logs --tail=100 migrate || true
+              exit 1
+            fi
+
+            # migrate + seed 可能要 30-60s。
+            # --retry-all-errors 让"连接被拒"也算失败重试，而不只是 HTTP 5xx。
+            curl -fsS -o /dev/null --retry 30 --retry-delay 3 --retry-all-errors \
+              http://127.0.0.1:3000/api/v1/health/ready \
+              || { echo "❌ 健康检查失败"
+                   docker compose -f "$CF" ps
+                   docker compose -f "$CF" logs --tail=60 api
+                   echo "↩ 回滚："
+                   echo "   cd /root/argus"
+                   echo "   sed -i 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE=$PREV_BE|' .env"
+                   echo "   sed -i 's|^MIGRATE_IMAGE=.*|MIGRATE_IMAGE=$PREV_MG|' .env"
+                   echo "   docker compose -f $CF up -d migrate api worker"
+                   exit 1; }
+
+            # 每次部署约 300MB 新镜像。不清会吃盘，而磁盘正是这个项目
+            # 最容易先满的东西（error_events 还没有保留策略）。
+            docker image prune -af --filter "until=168h" >/dev/null 2>&1 || true
+
+            echo "✅ 已上线 $TAG"
