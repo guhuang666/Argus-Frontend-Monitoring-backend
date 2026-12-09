@@ -235,10 +235,27 @@ jobs:
             # 口令，权限放宽没有任何好处，补回来。
             chmod 600 .env
 
-            # migrate 有 depends_on: service_completed_successfully，
-            # 迁移失败时 api/worker 不会启动，这里会非零退出。
+            # ── 先在临时容器里跑一遍迁移，再动正式容器 ────────────────────
+            # 直接 `up -d migrate api worker` 的话，compose 会【先销毁】旧的
+            # api/worker 容器，然后才发现 migrate 失败 → 旧容器没了、新容器又
+            # 因为 depends_on: service_completed_successfully 不启动，
+            # 线上直接不可用。（2026-12-09 真实发生过一次。）
+            #
+            # `run -T --rm` 用一个临时容器跑 migrate：失败就在这里退出，
+            # 此时 api/worker 完全没被动过，线上还是旧版本。
+            #   -T      CI 里没有终端，不加会报 "the input device is not a TTY"
+            #   --rm    跑完把临时容器删掉，不留垃圾
+            #
+            # 代价：migrate + seed 每次部署会跑两遍（第二遍在下面的 up -d 里）。
+            # 两者都是幂等的，多花十几秒，换"迁移失败不炸线上"，值得。
+            if ! docker compose -f "$CF" run -T --rm migrate; then
+              echo "❌ 迁移失败，已中止。api/worker 未被触碰，线上仍是旧版本。"
+              exit 1
+            fi
+
+            # 迁移已确认通过，这一步才会真正替换容器
             if ! docker compose -f "$CF" up -d migrate api worker; then
-              echo "❌ compose up 失败（多半是迁移挂了）"
+              echo "❌ compose up 失败"
               docker compose -f "$CF" logs --tail=100 migrate || true
               exit 1
             fi

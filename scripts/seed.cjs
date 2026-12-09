@@ -101,7 +101,15 @@ async function main() {
     select: { id: true },
   })
   const passwordChanged = existingAdmin === null || RESET_ADMIN_PASSWORD
-  const passwordHash = passwordChanged ? await hashPassword(ADMIN_PASSWORD) : undefined
+
+  // ⚠️ 这里必须【无条件】算一次 hash，不能只在 passwordChanged 时算。
+  // Prisma 的 upsert 会同时校验 create 和 update 两个分支的入参 —— 哪怕这次
+  // 命中的是 update 分支，create 里少一个必填字段也会直接抛：
+  //   Argument `passwordHash` is missing.
+  // 后果不只是 seed 失败：migrate 容器退出码非 0 → api/worker 因为
+  // depends_on: service_completed_successfully 不会被启动 → 线上不可用。
+  // 代价只是一次 hash（约 100ms），远小于这个风险。
+  const passwordHash = await hashPassword(ADMIN_PASSWORD)
 
   const admin = await prisma.user.upsert({
     where: { email: ADMIN_EMAIL },
