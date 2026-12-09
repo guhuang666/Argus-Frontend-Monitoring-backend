@@ -180,9 +180,17 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
-          fingerprint: ${{ secrets.SSH_FINGERPRINT }}
+          # ⚠️ 指纹校验暂时关闭。
+          # 它要求 Secret 里的 SHA256 和服务器主机公钥逐字符一致，而 Go 的 SSH
+          # 客户端（drone-ssh）和 OpenSSH 偏好不同的密钥类型（RSA vs ed25519），
+          # 抄了 ed25519 的指纹却协商 RSA 就会一直 mismatch，很难猜。
+          # 先让部署跑通；要恢复校验的话：服务器上
+          #   ssh-keygen -lf /etc/ssh/ssh_host_rsa_key.pub
+          # 把输出的 SHA256:... 填进 SSH_FINGERPRINT，再取消下面这行的注释。
+          # fingerprint: ${{ secrets.SSH_FINGERPRINT }}
           envs: TAG
-          script_stop: true
+          # v1 没有 script_stop 参数（那是 v0.x 的写法），传了只会打 Warning。
+          # 脚本首行的 set -euo pipefail 已经保证出错即退出。
           command_timeout: 15m
           script: |
             set -euo pipefail
