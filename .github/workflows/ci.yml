@@ -103,7 +103,13 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
 
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 90 分钟不是拍脑袋定的。
+    # migrate 镜像继承 build 阶段、含完整 devDependencies，约 1.5GB；
+    # GitHub 的 runner 在美国、ACR 在深圳，跨境首次全量上传实测能超过 30 分钟。
+    # 之前设 30 时第一次跑就是被这条超时掐掉的 —— 日志里只有
+    # "Error: The operation was canceled."，看着像构建失败，其实是被取消。
+    # 一旦构建缓存热了，正常只需要 3–6 分钟。
+    timeout-minutes: 90
 
     # 部署不能并发，也不能被后一次取消
     concurrency:
@@ -124,14 +130,47 @@ jobs:
       # --password-stdin 让密码只走管道，不进入命令行参数和 shell 历史。
       - run: printf '%s' "${{ secrets.ACR_PASSWORD }}" | docker login "${{ vars.ACR_HOST }}" -u "${{ secrets.ACR_USERNAME }}" --password-stdin
 
-      - name: 构建并推送
-        run: |
-          # --provenance=false：ACR 个人版不认 BuildKit 生成的 OCI 空清单，
-          # 不加会在 push 时报 unknown manifest class
-          docker build --provenance=false -t "$IMG:$TAG" .
-          docker build --provenance=false --target migrate -t "$IMG:$TAG-migrate" .
-          docker push "$IMG:$TAG"
-          docker push "$IMG:$TAG-migrate"
+      # ── 构建缓存：这条流水线能否实用的关键 ──────────────────────────────
+      # 不加缓存的话，每次 runner 都是全新机器、`npm ci` 层从头生成，
+      # 文件时间戳不同 → 层内容相同但摘要不同 → ACR 认为"这是新层"，
+      # 于是每次都要跨境重传 1.5GB。慢且容易断。
+      #
+      # 加了缓存之后层摘要跨运行一致，ACR 直接回 "Layer already exists"，
+      # 只传真正变化的那几层（一般是 dist）。
+      #
+      # mode=max：连中间阶段一起缓存。migrate 镜像的 1.5GB 大部分来自
+      #           build 阶段的中间层，只缓存最终层没有意义。
+      # scope=   ：两个镜像分开存，否则会互相覆盖对方的缓存。
+      #
+      # ⚠️ GitHub 的 Actions 缓存总上限 10GB，超出按最久未用淘汰。
+      #   被淘汰的那一次会退回全量上传（慢但不会失败，因为超时是 90 分钟）。
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      # --provenance=false（即 provenance: false）：ACR 个人版不认 BuildKit
+      # 生成的 OCI 空清单，开着会在 push 时报 unknown manifest class。
+      - name: 构建并推送（runtime）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMG }}:${{ env.TAG }}
+          provenance: false
+          cache-from: type=gha,scope=runtime
+          cache-to: type=gha,mode=max,scope=runtime
+
+      - name: 构建并推送（migrate）
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: migrate
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.IMG }}:${{ env.TAG }}-migrate
+          provenance: false
+          cache-from: type=gha,scope=migrate
+          cache-to: type=gha,mode=max,scope=migrate
 
       - name: 部署到服务器
         uses: appleboy/ssh-action@v1
