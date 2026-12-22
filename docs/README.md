@@ -22,7 +22,7 @@
 | 知道 Redis 挂了对上报有什么影响 | [演练报告：熔断降级对比实验](./演练报告-熔断降级对比实验.md) | 实测 |
 | 知道 worker 追积压时 api 会慢多少 | [演练报告：Worker 积压对 API 上报的影响](./演练报告-Worker积压对API上报的影响.md) | 实测 |
 | 排查线上问题 | [backend README §13 故障排查](../README.md#13-故障排查) | 排障 |
-| 知道 SDK 有哪些已知缺陷 | [Argus-Util README「已知限制」](https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/tree/main/README.md#已知限制v030) | 参考 |
+| 知道 SDK 有哪些已知缺陷 | [Argus-Util README「已知限制」](https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/tree/main/README.md#已知限制v031) | 参考 |
 
 > 表格里的六份文档就是全部文档：三份**设计**（架构 / 数据模型 / Sourcemap）+ 三份**实测**（压测 / 熔断演练 / 积压演练）。不另设文件清单——GitHub 的文件列表已经干了这件事，同一份信息维护两处，改的时候必漏一处。
 

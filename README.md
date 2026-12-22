@@ -366,7 +366,7 @@ e2e 的环境变量集中在 `test/e2e-setup.ts`（`setupFiles`，早于一切�
 ### 3. 在测试项目里装 SDK
 
 ```bash
-npm i https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/releases/download/v0.3.0/argus-util-0.3.0.tgz
+npm i https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/releases/download/v0.3.1/argus-util-0.3.1.tgz
 ```
 
 网络不通时可以挂代理，或者改成装本地 tgz 的路径。
