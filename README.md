@@ -119,7 +119,7 @@ docker compose up -d    # postgres / redis / migrate / api / worker / web / prom
 | 服务 | 地址 |
 |---|---|
 | API | http://localhost:3000 |
-| 看板（web 镜像） | http://localhost:8080 |
+| 看板（web 镜像） | http://localhost （线上：http://ghargus.cn） |
 | Grafana | http://localhost:3001 |
 | Prometheus | http://localhost:9090 |
 | worker 指标 | http://localhost:9464/metrics |
@@ -314,7 +314,7 @@ e2e 的环境变量集中在 `test/e2e-setup.ts`（`setupFiles`，早于一切�
 
 ## 端到端跑通：从注册账号到看板看到数据
 
-前面第 4 节只让后端跑起来。这一节走完整条链路：**建项目 → 装 SDK → 上报 → 看板验证 → 符号化还原**。
+前面第 4 节是自托管部署方式。下面直接走线上实例的完整链路：**打开看板 → 建项目 → 装 SDK → 上报 → 看板验证 → 符号化还原**。
 
 ### 0. 三个仓库分别是什么
 
@@ -343,13 +343,9 @@ e2e 的环境变量集中在 `test/e2e-setup.ts`（`setupFiles`，早于一切�
                                              dashboard 只读聚合表
 ```
 
-### 1. 起服务
+### 1. 打开看板
 
-```bash
-docker compose up -d      # 或者按 4.1 本地开发，起 API + worker 两个进程
-```
-
-打开 http://localhost:8080 ，注册一个账号。
+打开 http://ghargus.cn ，注册一个账号。
 
 <img src="./docs/images/quickstart-01-register.png" width="720" alt="注册账号">
 

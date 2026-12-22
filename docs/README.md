@@ -11,7 +11,7 @@
 
 | 我想…… | 看这里 | 类型 |
 |---|---|---|
-| **从零跑通全流程**：起服务 → 建项目 → 接入 SDK → 看板验收 → 符号化 | [backend README「端到端跑通」](../README.md#端到端跑通从注册账号到看板看到数据)（带截图） | 上手 |
+| **从零跑通全流程**：打开看板 → 建项目 → 接入 SDK → 看板验收 → 符号化 | [backend README「端到端跑通」](../README.md#端到端跑通从注册账号到看板看到数据)（带截图） | 上手 |
 | SDK 的配置项与上报契约 | [Argus-Util README](https://github.com/guhuang666/Argus-Frontend-Monitoring-SDK-and-Cli/tree/main/README.md) | 接入 |
 | 上传 sourcemap 的原理 | [设计：Sourcemap 与符号化](./设计-Sourcemap与符号化.md)（map 结构、`mappings` 怎么读、CLI 三条对齐规则） | 原理 |
 | **理解系统怎么拆的、一条错误怎么流动** | [设计：架构](./设计-架构.md)（九条关键设计 + 已知薄弱处） | 设计 |
