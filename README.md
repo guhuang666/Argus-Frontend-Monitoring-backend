@@ -460,6 +460,7 @@ npx argus-cli --release "web@1.0.0" --dir ./dist
 | 系统怎么拆的、一条错误怎么流动 | [设计：架构](docs/设计-架构.md) |
 | 表结构、分区、索引为什么这么建 | [设计：数据模型](docs/设计-数据模型.md) |
 | Sourcemap 原理、堆栈怎么还原成源码 | [设计：Sourcemap 与符号化](docs/设计-Sourcemap与符号化.md) |
+| 看板首屏为什么慢、路由懒加载怎么改 | [设计：前端看板性能优化](docs/设计-前端看板性能优化.md) |
 | 接口能扛多少、瓶颈在哪 | [压测报告](docs/压测报告.md) |
 | 故障演练：熔断降级 / 积压影响 | [熔断降级](docs/演练报告-熔断降级对比实验.md) · [Worker 积压](docs/演练报告-Worker积压对API上报的影响.md) |
 | **全部文档索引** | [docs/README.md](docs/README.md) |
